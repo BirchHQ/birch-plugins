@@ -23,6 +23,7 @@ Each hook invokes `birch agent-event`, which reads the hook's JSON payload from 
 | `SessionStart` | `--event started` | ready for your input |
 | `UserPromptSubmit` | `--event working` | working |
 | `PreToolUse` / `PostToolUse` | `--event working` | working |
+| `PermissionRequest` | `--event working` | nothing new (records whose permission prompt is opening) |
 | `Notification` | `--event waiting` | waiting for you, with a desktop notification |
 | `SubagentStart` | `--event subagent-started` | nothing (sub-agent bookkeeping) |
 | `SubagentStop` | `--event subagent-stopped` | nothing (sub-agent bookkeeping) |
@@ -33,6 +34,8 @@ Each hook invokes `birch agent-event`, which reads the hook's JSON payload from 
 - **Waiting.** Claude Code sends `Notification` for several reasons, with `notification_type` indicating which one. Birch ignores notifications that don't require your attention, such as an idle-prompt reminder or a background agent finishing.
 
 - **Back to working.** `PreToolUse` and `PostToolUse` clear the waiting state. After you answer a permission prompt or question, Claude continues without a new user prompt, so the next tool call moves the workspace back to working.
+
+- **Prompts from sub-agents.** A permission prompt or question raised inside a sub-agent or workflow agent is announced by a `Notification` on the main session, and that payload has no `agent_id`. `PermissionRequest` fires when the dialog opens and does include the `agent_id` of the agent asking, so Birch knows whose prompt it is: that agent's next tool call, or its `SubagentStop`, moves the workspace back to working. The hook prints nothing, so it never approves or denies the prompt for you. Before 0.8.0 the workspace stayed waiting until the main agent's next event, which could be many minutes later while a workflow ran.
 
 - **Errors.** Claude Code fires `StopFailure` instead of `Stop` when a turn ends because of an API error, such as a rate limit, overload, authentication failure, or billing failure. Its payload contains `error` and `last_assistant_message`, including the error text shown by Claude. Birch marks the workspace red, shows the error, and adds an agent-error row to its Inbox. Versions of this plugin before 0.6.0 had no `StopFailure` hook, so API errors could leave the workspace showing as working.
 

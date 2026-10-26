@@ -12,6 +12,9 @@
     "PostToolUse": [
       { "hooks": [{ "type": "command", "command": "birch agent-event --event working", "timeout": 5 }] }
     ],
+    "PermissionRequest": [
+      { "hooks": [{ "type": "command", "command": "birch agent-event --event working", "timeout": 5 }] }
+    ],
     "Notification": [
       { "hooks": [{ "type": "command", "command": "birch agent-event --event waiting", "timeout": 5 }] }
     ],
