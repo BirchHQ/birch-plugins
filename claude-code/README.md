@@ -1,6 +1,6 @@
 # birch-status for Claude Code
 
-Reports the live status of each Claude Code session to the running [Birch](https://www.getbirchcode.dev/) desktop app and adds a `/birch` command for continuing the current session in Birch.
+Reports the live status of each Claude Code session to the running [Birch](https://www.birchcode.build/) desktop app and adds a `/birch` command for continuing the current session in Birch.
 
 ## `/birch`: continue this session in Birch
 

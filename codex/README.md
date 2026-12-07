@@ -1,6 +1,6 @@
 # birch-status for Codex
 
-Reports the live status of each Codex session to the running [Birch](https://www.getbirchcode.dev/) desktop app.
+Reports the live status of each Codex session to the running [Birch](https://www.birchcode.build/) desktop app.
 
 The plugin uses Codex's native lifecycle hooks; nothing polls Codex or watches its processes.
 
