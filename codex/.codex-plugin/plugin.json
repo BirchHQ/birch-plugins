@@ -4,9 +4,9 @@
   "description": "Reports native Codex lifecycle status (working, waiting for input, idle, and ended) to the Birch app.",
   "author": {
     "name": "Birch",
-    "url": "https://www.birchcode.build/"
+    "url": "https://www.birch.build/"
   },
-  "homepage": "https://www.birchcode.build/",
+  "homepage": "https://www.birch.build/",
   "repository": "https://github.com/BirchHQ/birch-plugins",
   "keywords": [
     "birch",
@@ -21,7 +21,7 @@
     "developerName": "Birch",
     "category": "Developer Tools",
     "capabilities": [],
-    "websiteURL": "https://www.birchcode.build/",
+    "websiteURL": "https://www.birch.build/",
     "defaultPrompt": [
       "Show this Codex workspace's live status in Birch."
     ]

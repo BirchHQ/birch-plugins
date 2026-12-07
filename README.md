@@ -1,6 +1,6 @@
 # Birch plugins
 
-Agent plugins for [Birch](https://www.birchcode.build/), the desktop developer tool for managing multiple coding agents and integrating them into the development workflow. They let Birch show, for each workspace, what the agent running there is doing: ready, working, waiting for you, done, or stopped with an error.
+Agent plugins for [Birch](https://www.birch.build/), the desktop developer tool for managing multiple coding agents and integrating them into the development workflow. They let Birch show, for each workspace, what the agent running there is doing: ready, working, waiting for you, done, or stopped with an error.
 
 | Plugin | Agent | Directory | Marketplace manifest |
 | --- | --- | --- | --- |
