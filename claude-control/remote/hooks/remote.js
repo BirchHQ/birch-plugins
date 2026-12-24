@@ -6,6 +6,7 @@ import { link } from './link.js'
 import { policy, same } from './policy.js'
 
 const STOP_MS = 5000
+const REST_MS = 500, REST_MAX_MS = 10000 // between tries, once Birch does not answer: it may be gone for good
 
 let tab = '', run = '', session = ''
 let position = 0 // grows with every turn, every dialog that opens or closes, every change of the mode or the rules
@@ -39,31 +40,35 @@ async function background($) {
 
 // This loop and the next stand outside every hook, and read the engine as it is now.
 async function report($) {
-  for (;;) {
+  for (let rest = REST_MS; ;) {
     if (!dirty) await new Promise(resolve => { wake = resolve })
     dirty = false
     const sent = [...results], answers = asked // before anything is read: what is told answers this very question
     const p = await policy($), behind = await background($)
     const gate = await $.state.get({ plugin: 'birch-remote-gate', key: 'ready' })
     const body = {
-      tab, run, session, position, turn, waiting, shut, ...p, background: behind, gate: session !== '' && gate.value === session, busy: pending !== null,
+      tab, run, session, position, turn, waiting, shut, ...p, background: behind, gate: session !== '' && gate.value === session,
       question: question && { id: question.id, input: question.input }, results: sent, asked: answers,
     }
-    let ok = false
-    try { ok = (await $.http.fetch('http://birch/say', init(body, 10000))).ok } catch {}
-    if (ok) { results = results.filter(r => !sent.includes(r)); if (asked === answers) asked = null } else { dirty = true; await $.clock.sleep(500) }
+    const heard = await $.http.fetch('http://birch/say', init(body, 10000)).catch(() => null)
+    if (heard?.status === 409) return
+    if (heard?.ok) { results = results.filter(r => !sent.includes(r)); if (asked === answers) asked = null; rest = REST_MS; continue }
+    dirty = true
+    await $.clock.sleep(rest)
+    rest = Math.min(rest * 2, REST_MAX_MS)
   }
 }
 
 async function obey($) {
-  for (;;) {
+  for (let rest = REST_MS; ;) {
     let commands = null
     try {
       const answer = await $.http.fetch('http://birch/next', init({ tab, run }, 40000))
       if (answer.status === 409) return // another agent in this tab took its place
       if (answer.ok) commands = JSON.parse(answer.text)
     } catch {}
-    if (!commands) { await $.clock.sleep(500); continue }
+    if (!commands) { await $.clock.sleep(rest); rest = Math.min(rest * 2, REST_MAX_MS); continue }
+    rest = REST_MS
     for (const c of commands) await act($, c).catch(() => settle(c.id, 'unclear'))
   }
 }
