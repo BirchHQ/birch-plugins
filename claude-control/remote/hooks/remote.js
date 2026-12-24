@@ -23,6 +23,7 @@ let results = [], asked = null, dirty = false, wake = null
 const init = (body, ms) => ({ method: 'POST', socketPath: link.socket, headers: { 'x-birch-key': link.key }, body: JSON.stringify(body), timeoutMs: ms })
 const tell = () => { dirty = true; wake?.() }
 const settle = (id, what, more) => { results.push({ id, what, ...more }); tell() }
+const topic = input => JSON.stringify(input?.questions?.map(q => q.question))
 
 // The gate reads this one, inside the same process: Birch may hear of a change later than Claude lets a message in.
 function moved($) {
