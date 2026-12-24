@@ -7,18 +7,19 @@ import { policy, same } from './policy.js'
 
 const STOP_MS = 5000
 const REST_MS = 500, REST_MAX_MS = 10000 // between tries, once Birch does not answer: it may be gone for good
+const GATE_MS = 500 // the gate answers from the same process, in a few milliseconds
 
 let tab = '', run = '', session = ''
-let position = 0 // grows with every turn, every dialog that opens or closes, every change of the mode or the rules
+let position = 0 // grows with every turn, every dialog that opens or closes, every change of the mode, the rules or the plugins
 let turn = null // the turn of the main conversation that runs
 let waiting = null // what a dialog on the screen waits for, in Claude's own words
 let shut = false // after Esc on a running turn Claude takes nothing from a plugin until the person sends something
 let calls = [] // the agent's questions under way
 let question = null // the one that may be answered from elsewhere
-let pending = null // the one message given to Claude and not settled yet
+let pending = false // a message given to Claude is not settled yet: one at a time
 let stop = null // the turn Birch is ending
-let bash = new Map() // commands of the main conversation under way: id -> { turn, done }
-let left = new Set() // what runs in the background, by task id
+let commands = new Map() // of the main conversation, under way: id -> { turn, done }
+let left = new Map() // commands that run in the background: task id -> the turn that started it, null when not known
 let results = [], asked = null, dirty = false, wake = null
 
 const init = (body, ms) => ({ method: 'POST', socketPath: link.socket, headers: { 'x-birch-key': link.key }, body: JSON.stringify(body), timeoutMs: ms })
@@ -33,6 +34,22 @@ function moved($) {
   return $.state.set({ plugin: 'birch-remote', key: 'position' }, position).catch(() => {})
 }
 
+// Whether the gate stands in this session at this moment. What it once wrote would outlive it, so it is asked each time;
+// the number is new in every load of this plugin too.
+let called = Date.now()
+async function guarded($) {
+  const { value: plugins } = await $.state.get({ plugin: 'engine', key: 'plugins' })
+  if (!session || !plugins?.some(p => p.name === 'birch-remote-gate' && p.state === 'enabled')) return false
+  const mine = ++called
+  await $.state.set({ plugin: 'birch-remote', key: 'call' }, mine)
+  for (let waited = 0; waited < GATE_MS; waited += 10) {
+    const heard = await $.state.get({ plugin: 'birch-remote-gate', key: 'heard' })
+    if (heard.value >= mine) return (await $.state.get({ plugin: 'birch-remote-gate', key: 'ready' })).value === session
+    await $.clock.sleep(10)
+  }
+  return false
+}
+
 async function background($) {
   const agents = await $.agent.list().catch(() => [])
   return left.size > 0 || agents.some(a => a.status === 'running' || a.taskStatus === 'running')
@@ -44,10 +61,9 @@ async function report($) {
     if (!dirty) await new Promise(resolve => { wake = resolve })
     dirty = false
     const sent = [...results], answers = asked // before anything is read: what is told answers this very question
-    const p = await policy($), behind = await background($)
-    const gate = await $.state.get({ plugin: 'birch-remote-gate', key: 'ready' })
+    const p = await policy($), behind = await background($), gate = await guarded($)
     const body = {
-      tab, run, session, position, turn, waiting, shut, ...p, background: behind, gate: session !== '' && gate.value === session,
+      tab, run, session, position, turn, waiting, shut, ...p, background: behind, gate,
       question: question && { id: question.id, input: question.input }, results: sent, asked: answers,
     }
     const heard = await $.http.fetch('http://birch/say', init(body, 10000)).catch(() => null)
@@ -61,35 +77,43 @@ async function report($) {
 
 async function obey($) {
   for (let rest = REST_MS; ;) {
-    let commands = null
+    let orders = null
     try {
       const answer = await $.http.fetch('http://birch/next', init({ tab, run }, 40000))
       if (answer.status === 409) return // another agent in this tab took its place
-      if (answer.ok) commands = JSON.parse(answer.text)
+      if (answer.ok) orders = JSON.parse(answer.text)
     } catch {}
-    if (!commands) { await $.clock.sleep(rest); rest = Math.min(rest * 2, REST_MAX_MS); continue }
+    if (!orders) { await $.clock.sleep(rest); rest = Math.min(rest * 2, REST_MAX_MS); continue }
     rest = REST_MS
-    for (const c of commands) await act($, c).catch(() => settle(c.id, 'unclear'))
+    if (!orders.length) tell() // now and then unasked: that the session moved to the background (the left arrow) no event tells
+    for (const c of orders) await act($, c).catch(() => settle(c.id, 'unclear'))
   }
 }
 
 async function act($, c) {
   if (c.op === 'where') { asked = c.id; tell() }
-  else if (c.op === 'message') message($, c)
+  else if (c.op === 'message') message($, c).catch(() => {}) // it has said "unclear" itself
   else if (c.op === 'answer') await answer($, c)
   else if (c.op === 'stop') end($, c).catch(() => settle(c.id, 'unclear'))
 }
 
-function message($, c) {
-  if (pending || shut || c.position !== position || c.turn !== turn) return settle(c.id, 'refused')
-  const mine = pending = { id: c.id, text: c.text, entered: false }
-  const over = what => { if (pending === mine) pending = null; if (mine.entered) tell(); else settle(mine.id, what) }
-  $.prompt.submit(c.turn ? { text: c.text, wait: false } : { text: c.text }).then(
-    r => {
+// What became of it only the call itself says. The words of a turn do not: the person may have typed the same ones.
+async function message($, c) {
+  const stands = () => !shut && c.position === position && c.turn === turn
+  if (pending || !stands()) return settle(c.id, 'refused')
+  pending = true
+  let what = 'refused'
+  try {
+    if (await guarded($) && stands()) {
+      what = 'unclear'
+      const r = await $.prompt.submit(c.turn ? { text: c.text, wait: false } : { text: c.text })
       if (typeof r?.drop === 'string' && /was stopped/.test(r.drop)) shut = true
-      over(typeof r?.text === 'string' ? 'entered' : r?.drop !== undefined ? 'refused' : 'unclear')
-    },
-    () => over('unclear'))
+      what = typeof r?.text === 'string' ? 'entered' : r?.drop !== undefined ? 'refused' : 'unclear'
+    }
+  } finally {
+    pending = false
+    settle(c.id, what)
+  }
 }
 
 async function answer($, c) {
@@ -102,20 +126,24 @@ async function answer($, c) {
 
 async function end($, c) {
   if (stop || !c.turn || c.turn !== turn) return settle(c.id, 'refused')
-  const mine = stop = { turn: c.turn, moved: [] }
+  const mine = stop = { turn: c.turn }
   const over = new Promise(resolve => { mine.over = resolve })
   try {
     try { await $.turn.abort({ turnId: c.turn }) } catch { return settle(c.id, 'refused') }
     const reason = await Promise.race([over, $.clock.sleep(STOP_MS)])
-    // A command the turn was running does not end with it: it goes on in the background, and would wake the agent.
-    const own = [...bash.values()].filter(b => b.turn === c.turn).map(b => b.done)
+    // A command does not end with its turn, be it one the turn waited for or one it had sent to the background itself: it
+    // goes on there, and would wake the agent.
+    const own = [...commands.values()].filter(b => b.turn === c.turn).map(b => b.done)
     await Promise.race([Promise.all(own), $.clock.sleep(STOP_MS)])
-    for (const task of mine.moved) try { await $.tool.call({ tool: 'TaskStop', task_id: task }); left.delete(task) } catch {}
+    for (const [task, of] of [...left]) if (of === c.turn) try { await $.tool.call({ tool: 'TaskStop', task_id: task }); left.delete(task) } catch {}
     settle(c.id, reason ? 'stopped' : 'unclear', { reason: reason ?? null, background: await background($) })
   } finally { stop = null }
 }
 
 async function begin($) {
+  // /fork, /bg and the left arrow start a Claude in the background that inherits this plugin and the tab's variable. It is
+  // no tab: the one on the screen is. (Birch looks at the process, too: a variable proves nothing.)
+  if (await $.env.get('CLAUDE_JOB_DIR')) return
   tab = await $.env.get('BIRCH_TAB_ID') ?? ''
   if (!tab) return
   run = crypto.randomUUID()
@@ -127,11 +155,12 @@ async function begin($) {
 }
 
 // Birch says how long. Claude counts a hook's own time, a sleep too, and ends it after 40 s; a request under way is free.
-async function held($, id) {
-  for (;;) {
-    const answer = await $.http.fetch('http://birch/hold', init({ tab, run, id }, 60000)).catch(() => null)
+async function held($, mine) {
+  while (question === mine) {
+    const answer = await $.http.fetch('http://birch/hold', init({ tab, run, id: mine.id }, 60000)).catch(() => null)
     if (!answer?.ok || answer.text !== 'more') return null
   }
+  return null
 }
 
 async function hold($, e, next) {
@@ -145,10 +174,21 @@ async function hold($, e, next) {
   const given = new Promise(resolve => { mine.give = resolve })
   next.signal.addEventListener('abort', () => mine.give(null))
   await moved($)
-  const answers = await Promise.race([given, held($, mine.id)])
+  const answers = await Promise.race([given, held($, mine)])
   question = null
   moved($)
   return answers ? { ...theirs, decision: { behavior: 'allow', updatedInput: { ...e.tool_input, answers } } } : theirs
+}
+
+async function command($, e, next) {
+  const mine = { turn: e.agentId === undefined ? turn : null }
+  mine.done = new Promise(resolve => { mine.over = resolve })
+  commands.set(e.tool_use_id, mine)
+  try {
+    const r = await next(e), task = r?.result?.backgroundTaskId ?? r?.result?.taskId
+    if (task) { left.set(task, mine.turn); tell() }
+    return r
+  } finally { commands.delete(e.tool_use_id); mine.over() }
 }
 
 export function register(on) {
@@ -159,6 +199,8 @@ export function register(on) {
   on('session.end', async ($, e, next) => { await moved($); return next(e) })
   on('state.set', { plugin: 'engine', key: 'mode' }, ($, e, next) => { moved($); return next(e) })
   on('state.set', { plugin: 'engine', key: 'rules' }, ($, e, next) => { moved($); return next(e) })
+  on('state.set', { plugin: 'engine', key: 'plugins' }, ($, e, next) => { moved($); return next(e) })
+  on('state.set', { plugin: 'birch-remote-gate', key: 'ready' }, ($, e, next) => { tell(); return next(e) })
   on('session.state', ($, e, next) => {
     const now = e.status === 'waiting' ? e.waitingFor ?? 'dialog open' : null
     if (now !== waiting) { waiting = now; moved($) } else tell()
@@ -166,7 +208,7 @@ export function register(on) {
   })
   on('session.stop', ($, e, next) => { if (e.source === 'user' && e.isTurnRunning && !stop) { shut = true; moved($) } return next(e) })
   on('prompt.submit', async ($, e, next) => {
-    if (e.origin?.kind === 'task-notification') for (const task of left) if (e.text.includes(task)) left.delete(task)
+    if (e.origin?.kind === 'task-notification') for (const task of [...left.keys()]) if (e.text.includes(task)) left.delete(task)
     if (e.origin?.kind === 'composer') { shut = false; await moved($) }
     return next(e)
   })
@@ -174,7 +216,6 @@ export function register(on) {
     if (e.agentId === undefined) {
       turn = e.turnId
       shut = false
-      if (pending && !pending.entered && e.text.includes(pending.text)) { pending.entered = true; settle(pending.id, 'entered') }
       await moved($)
     }
     return next(e)
@@ -187,21 +228,13 @@ export function register(on) {
     } else tell()
     return next(e)
   })
-  on('classic.Stop', ($, e, next) => { if (Array.isArray(e.background_tasks)) left = new Set(e.background_tasks.filter(t => t.type === 'shell').map(t => t.id)); return next(e) })
-  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    const mine = { turn: e.agentId === undefined ? turn : null }
-    mine.done = new Promise(resolve => { mine.over = resolve })
-    bash.set(e.tool_use_id, mine)
-    try {
-      const r = await next(e), task = r?.result?.backgroundTaskId
-      if (task) {
-        left.add(task)
-        if (r.result.backgroundedByTurnAbort && stop && mine.turn === stop.turn) stop.moved.push(task)
-        tell()
-      }
-      return r
-    } finally { bash.delete(e.tool_use_id); mine.over() }
+  on('classic.Stop', ($, e, next) => {
+    if (Array.isArray(e.background_tasks))
+      left = new Map(e.background_tasks.filter(t => t.type === 'shell' || t.type === 'monitor').map(t => [t.id, left.get(t.id) ?? null]))
+    return next(e)
   })
+  on('tool.call', { tool: 'Bash' }, command)
+  on('tool.call', { tool: 'Monitor' }, command)
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
     const mine = { topic: topic(e) }
     calls.push(mine)

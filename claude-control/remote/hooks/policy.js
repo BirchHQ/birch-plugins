@@ -3,6 +3,8 @@
 export async function policy($) {
   const mode = await $.state.get({ plugin: 'engine', key: 'mode' })
   const rules = await $.state.get({ plugin: 'engine', key: 'rules' })
+  // The settings do not name the hooks a plugin brings: who is loaded is all that can be told of those.
+  const plugins = await $.state.get({ plugin: 'engine', key: 'plugins' })
   let sandbox = null, hooks = null
   try {
     sandbox = JSON.stringify(await $.settings.read({ key: 'sandbox' }) ?? {})
@@ -12,10 +14,11 @@ export async function policy($) {
   return {
     mode: mode.value ?? null,
     rules: rules.value?.rules?.map(r => `${r.behavior} ${r.source} ${r.rule}`).sort() ?? null,
+    plugins: plugins.value?.filter(p => p.scope !== 'builtin').map(p => `${p.state} ${p.scope} ${p.name}`).sort() ?? null,
     sandbox, hooks,
   }
 }
 
 // What could not be read equals nothing, not even itself.
-export const same = (a, b) => a.mode !== null && a.rules !== null && a.sandbox !== null && a.hooks !== null
-  && a.mode === b.mode && a.sandbox === b.sandbox && a.hooks === b.hooks && JSON.stringify(a.rules) === JSON.stringify(b.rules)
+const alike = (one, other) => one !== null && JSON.stringify(one) === JSON.stringify(other)
+export const same = (a, b) => ['mode', 'rules', 'plugins', 'sandbox', 'hooks'].every(part => alike(a[part], b[part]))

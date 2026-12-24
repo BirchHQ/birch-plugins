@@ -5,14 +5,20 @@ import { policy, same } from './policy.js'
 
 const YES_MS = 2000
 
-let tab = '', session = '', asks = [], wake = null
+let tab = '', session = '', asks = [], call = null, wake = null
 
 // What stands at this moment. A loop reads it: in the hook itself every read shows the moment the hook began.
 const now = () => new Promise(resolve => { asks.push(resolve); wake?.() })
 
 async function read($) {
   for (;;) {
-    if (!asks.length) await new Promise(resolve => { wake = resolve })
+    if (!asks.length && call === null) await new Promise(resolve => { wake = resolve })
+    if (call !== null) {
+      const heard = call
+      call = null
+      await $.state.set({ plugin: 'birch-remote-gate', key: 'heard' }, heard)
+    }
+    if (!asks.length) continue
     const these = asks
     asks = []
     const seen = await policy($)
@@ -29,14 +35,18 @@ function stand($, id) {
 export function register(on) {
   if (!link) return
   on('session.start', async ($, e, next) => {
-    tab = await $.env.get('BIRCH_TAB_ID') ?? ''
+    // A copy of the session that Claude runs in the background carries the tab's variable too, and is no tab.
+    tab = await $.env.get('CLAUDE_JOB_DIR') ? '' : await $.env.get('BIRCH_TAB_ID') ?? ''
     $.clock.after(1, () => read($))
     await stand($, await $.session.id())
     return next(e)
   })
   on('classic.SessionStart', async ($, e, next) => { await stand($, e.session_id); return next(e) })
+  // birch-remote asks before each message whether somebody stands here: whatever this plugin wrote outlives it.
+  on('state.set', { plugin: 'birch-remote', key: 'call' }, ($, e, next) => { call = e.value; wake?.(); return next(e) })
   on('prompt.submit', async ($, e, next) => {
     if (e.origin?.kind !== 'plugin' || e.origin.name !== 'birch-remote') return next(e)
+    if (!tab) return { drop: 'this session is no tab of Birch' }
     const before = await now()
     const answer = await $.http.fetch('http://birch/gate', {
       method: 'POST', socketPath: link.socket, headers: { 'x-birch-key': link.key }, timeoutMs: YES_MS,
