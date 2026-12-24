@@ -41,9 +41,9 @@ async function report($) {
   for (;;) {
     if (!dirty) await new Promise(resolve => { wake = resolve })
     dirty = false
+    const sent = [...results], answers = asked // before anything is read: what is told answers this very question
     const p = await policy($), behind = await background($)
     const gate = await $.state.get({ plugin: 'birch-remote-gate', key: 'ready' })
-    const sent = [...results], answers = asked
     const body = {
       tab, run, session, position, turn, waiting, shut, ...p, background: behind, gate: session !== '' && gate.value === session, busy: pending !== null,
       question: question && { id: question.id, input: question.input }, results: sent, asked: answers,
