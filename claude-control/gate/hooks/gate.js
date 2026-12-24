@@ -1,6 +1,7 @@
 // The gate. A message birch-remote gave to Claude waits until Claude takes it up; this hook then asks Birch whether it
 // may still enter. Only "yes" lets it in: silence, an error and any other word drop it, and birch-remote hears so.
 import { link } from './link.js'
+import { policy, same } from './policy.js'
 
 const YES_MS = 2000
 
@@ -14,25 +15,26 @@ async function read($) {
     if (!asks.length) await new Promise(resolve => { wake = resolve })
     const these = asks
     asks = []
-    const mode = await $.state.get({ plugin: 'engine', key: 'mode' })
-    const rules = await $.state.get({ plugin: 'engine', key: 'rules' })
-    const position = await $.state.get({ plugin: 'birch-remote', key: 'position' })
-    const seen = {
-      position: position.value ?? null, mode: mode.value ?? null,
-      rules: rules.value?.rules?.map(r => `${r.behavior} ${r.source} ${r.rule}`).sort() ?? null,
-    }
+    const seen = await policy($)
+    seen.position = (await $.state.get({ plugin: 'birch-remote', key: 'position' })).value ?? null
     for (const answer of these) answer(seen)
   }
+}
+
+function stand($, id) {
+  session = id
+  return $.state.set({ plugin: 'birch-remote-gate', key: 'ready' }, id)
 }
 
 export function register(on) {
   if (!link) return
   on('session.start', async ($, e, next) => {
-    if (!tab) { tab = await $.env.get('BIRCH_TAB_ID') ?? ''; $.clock.after(1, () => read($)) }
-    session = e.sessionId
-    await $.state.set({ plugin: 'birch-remote-gate', key: 'ready' }, session)
+    tab = await $.env.get('BIRCH_TAB_ID') ?? ''
+    $.clock.after(1, () => read($))
+    await stand($, await $.session.id())
     return next(e)
   })
+  on('classic.SessionStart', async ($, e, next) => { await stand($, e.session_id); return next(e) })
   on('prompt.submit', async ($, e, next) => {
     if (e.origin?.kind !== 'plugin' || e.origin.name !== 'birch-remote') return next(e)
     const before = await now()
@@ -44,8 +46,6 @@ export function register(on) {
     // "yes, in any mode": the person let Birch write to an agent that asks nobody, and there is nothing freer than that.
     if (word !== 'yes' && word !== 'yes, in any mode') return { drop: 'Birch did not let the message in' }
     const after = await now()
-    const kept = after.position === before.position
-      && (word !== 'yes' || (after.mode !== null && after.rules !== null && JSON.stringify(after) === JSON.stringify(before)))
-    return kept ? next(e) : { drop: 'something changed at the computer' }
+    return after.position === before.position && (word !== 'yes' || same(after, before)) ? next(e) : { drop: 'something changed at the computer' }
   }).catch(($, e, next) => next.called ? next(e) : { drop: 'Birch did not answer' })
 }

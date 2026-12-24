@@ -3,8 +3,8 @@
 // nobody else, over the private socket that link.js names. The gate plugin beside it asks Birch again before a message
 // enters: a plugin does not hear a prompt of its own.
 import { link } from './link.js'
+import { policy, same } from './policy.js'
 
-const QUESTION_MS = 60 * 60 * 1000 // a question is held for so long at most; its dialog stays
 const STOP_MS = 5000
 
 let tab = '', run = '', session = ''
@@ -31,30 +31,21 @@ function moved($) {
   return $.state.set({ plugin: 'birch-remote', key: 'position' }, position).catch(() => {})
 }
 
-// Only the two loops below read the engine. Inside a hook, whatever it awaits, a read shows the moment the hook began.
-async function policy($) {
-  const mode = await $.state.get({ plugin: 'engine', key: 'mode' })
-  const rules = await $.state.get({ plugin: 'engine', key: 'rules' })
-  return { mode: mode.value ?? null, rules: rules.value?.rules?.map(r => `${r.behavior} ${r.source} ${r.rule}`).sort() ?? null }
-}
-
-const topic = input => JSON.stringify(input?.questions?.map(q => q.question))
-const same = (a, b) => a.mode !== null && a.rules !== null && JSON.stringify(a) === JSON.stringify({ mode: b.mode, rules: b.rules })
-
 async function background($) {
   const agents = await $.agent.list().catch(() => [])
   return left.size > 0 || agents.some(a => a.status === 'running' || a.taskStatus === 'running')
 }
 
+// This loop and the next stand outside every hook, and read the engine as it is now.
 async function report($) {
   for (;;) {
     if (!dirty) await new Promise(resolve => { wake = resolve })
     dirty = false
     const p = await policy($), behind = await background($)
     const gate = await $.state.get({ plugin: 'birch-remote-gate', key: 'ready' })
-    const sent = results, answers = asked
+    const sent = [...results], answers = asked
     const body = {
-      tab, run, session, position, turn, waiting, shut, ...p, background: behind, gate: gate.value === session, busy: pending !== null,
+      tab, run, session, position, turn, waiting, shut, ...p, background: behind, gate: session !== '' && gate.value === session, busy: pending !== null,
       question: question && { id: question.id, input: question.input }, results: sent, asked: answers,
     }
     let ok = false
@@ -118,17 +109,23 @@ async function end($, c) {
   } finally { stop = null }
 }
 
-async function begin($, e) {
-  session = e.sessionId
-  shut = false
-  if (run) return moved($)
+async function begin($) {
   tab = await $.env.get('BIRCH_TAB_ID') ?? ''
   if (!tab) return
   run = crypto.randomUUID()
+  session = await $.session.id()
   // Out of the hook's own time, and so out of its reads.
   $.clock.after(1, () => report($))
   $.clock.after(1, () => obey($))
   await moved($)
+}
+
+// Birch says how long. Claude counts a hook's own time, a sleep too, and ends it after 40 s; a request under way is free.
+async function held($, id) {
+  for (;;) {
+    const answer = await $.http.fetch('http://birch/hold', init({ tab, run, id }, 60000)).catch(() => null)
+    if (!answer?.ok || answer.text !== 'more') return null
+  }
 }
 
 async function hold($, e, next) {
@@ -142,7 +139,7 @@ async function hold($, e, next) {
   const given = new Promise(resolve => { mine.give = resolve })
   next.signal.addEventListener('abort', () => mine.give(null))
   await moved($)
-  const answers = await Promise.race([given, $.clock.sleep(QUESTION_MS)])
+  const answers = await Promise.race([given, held($, mine.id)])
   question = null
   moved($)
   return answers ? { ...theirs, decision: { behavior: 'allow', updatedInput: { ...e.tool_input, answers } } } : theirs
@@ -150,7 +147,10 @@ async function hold($, e, next) {
 
 export function register(on) {
   if (!link) return
-  on('session.start', async ($, e, next) => { await begin($, e); return next(e) })
+  on('session.start', async ($, e, next) => { await begin($); return next(e) })
+  // Again after /clear and /resume: the same process, another session.
+  on('classic.SessionStart', async ($, e, next) => { session = e.session_id; shut = false; await moved($); return next(e) })
+  on('session.end', async ($, e, next) => { await moved($); return next(e) })
   on('state.set', { plugin: 'engine', key: 'mode' }, ($, e, next) => { moved($); return next(e) })
   on('state.set', { plugin: 'engine', key: 'rules' }, ($, e, next) => { moved($); return next(e) })
   on('session.state', ($, e, next) => {
@@ -203,6 +203,7 @@ export function register(on) {
     try { const r = await next(e); counted = r?.result?.answers ?? null; return r }
     finally {
       calls = calls.filter(c => c !== mine)
+      if (question?.call === mine) question.give(null) // answered at the computer: Claude does not tell the hook
       if (mine.asker) settle(mine.asker, 'counted', { answers: counted })
     }
   })
