@@ -16,6 +16,8 @@ Each hook invokes the birch command-line tool that ships with Birch. The CLI pas
 
 **The plugins make no network requests.** The hooks pass the agent's payload — including the session ID, working directory, and event details - to the Birch app running on the same computer over a local named pipe. If Birch isn't running, the hooks exit silently within a second.
 
+[`claude-control/`](claude-control/) holds two more Claude Code plugins that no marketplace lists. They do nothing by themselves: Birch passes its own copy of them to a session it starts, with the address of a private local socket, so that its owner can answer that session from another device of theirs. Their part is experimental and off in every Birch release.
+
 The `birch` command must be on your `PATH`; Birch can install it from **Settings -> Status
 integrations**.
 
