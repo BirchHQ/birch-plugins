@@ -1,0 +1,9 @@
+{
+  "name": "birch-remote",
+  "version": "0.1.0",
+  "description": "Lets the Birch that started this session pass on what its owner sends from another device of theirs: a message, an answer to a question, Stop.",
+  "author": {
+    "name": "Birch"
+  },
+  "types": "./types/index.d.ts"
+}

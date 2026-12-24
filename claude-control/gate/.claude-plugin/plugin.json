@@ -1,0 +1,9 @@
+{
+  "name": "birch-remote-gate",
+  "version": "0.1.0",
+  "description": "Asks Birch once more before a message sent from another device enters the session, and lets nothing in without its yes.",
+  "author": {
+    "name": "Birch"
+  },
+  "types": "./types/index.d.ts"
+}
