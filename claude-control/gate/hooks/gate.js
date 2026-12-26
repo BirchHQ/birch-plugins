@@ -1,7 +1,7 @@
 // The gate. A message birch-remote gave to Claude waits until Claude takes it up; this hook then asks Birch whether it
 // may still enter. Only "yes" lets it in: silence, an error and any other word drop it, and birch-remote hears so.
 import { link } from './link.js'
-import { noteStatus, policy, same } from './policy.js'
+import { noteStatus, opened, policy, same } from './policy.js'
 
 const YES_MS = 2000
 
@@ -49,6 +49,7 @@ export function register(on) {
   // birch-remote asks before each message whether somebody stands here: whatever this plugin wrote outlives it.
   on('state.set', { plugin: 'birch-remote', key: 'call' }, ($, e, next) => { call = e.value; wake?.(); return next(e) })
   on('prompt.submit', async ($, e, next) => {
+    opened(e)
     if (e.origin?.kind !== 'plugin' || e.origin.name !== 'birch-remote') return next(e)
     if (!tab) return { drop: 'this session is no tab of Birch' }
     const before = await now()

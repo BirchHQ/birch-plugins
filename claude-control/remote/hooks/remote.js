@@ -3,7 +3,7 @@
 // nobody else, over the private socket that link.js names. The gate plugin beside it asks Birch again before a message
 // enters: a plugin does not hear a prompt of its own.
 import { link } from './link.js'
-import { noteStatus, policy, same } from './policy.js'
+import { noteStatus, opened, policy, same } from './policy.js'
 
 const STOP_MS = 5000
 const REST_MS = 500, REST_MAX_MS = 10000 // between tries, once Birch does not answer: it may be gone for good
@@ -13,6 +13,8 @@ let tab = '', run = '', session = ''
 let position = 0 // grows with every turn, every dialog that opens or closes, every change of the mode, the rules or the plugins
 let turn = null // the turn of the main conversation that runs
 let waiting = null // what a dialog on the screen waits for, in Claude's own words
+let sites = new Set() // hosts the network sandbox refused, whose question is not known to be gone; UNNAMED is one only its notification told of
+let isNext = false // the last prompt came from the person while no turn ran: the turn it begins closes the question
 let shut = false // after Esc on a running turn Claude takes nothing from a plugin until the person sends something
 let calls = [] // the agent's questions under way
 let question = null // the one that may be answered from elsewhere
@@ -25,7 +27,12 @@ let results = [], asked = null, dirty = false, wake = null
 const init = (body, ms) => ({ method: 'POST', socketPath: link.socket, headers: { 'x-birch-key': link.key }, body: JSON.stringify(body), timeoutMs: ms })
 const tell = () => { dirty = true; wake?.() }
 const settle = (id, what, more) => { results.push({ id, what, ...more }); tell() }
+const UNNAMED = ''
 const topic = input => JSON.stringify(input?.questions?.map(q => q.question))
+
+// Claude asks about a refused site once no turn runs, in two lines above the prompt that are no dialog: `session.state` stays
+// idle. The refusal itself is the first sign. That the person said no, no event tells: then it stands until their next message.
+const asksSite = () => turn === null && sites.size > 0
 
 // The gate reads this one, inside the same process: Birch may hear of a change later than Claude lets a message in.
 function moved($) {
@@ -64,7 +71,7 @@ async function report($) {
     const sent = [...results], answers = asked // before anything is read: what is told answers this very question
     const p = await policy($), behind = await background($), gate = await guarded($).catch(() => false)
     const body = {
-      tab, run, session, position, turn, waiting, shut, ...p, background: behind, gate,
+      tab, run, session, position, turn, waiting: waiting ?? (asksSite() ? 'sandbox request' : null), shut, ...p, background: behind, gate,
       question: question && { id: question.id, input: question.input }, results: sent, asked: answers,
     }
     const heard = await $.http.fetch('http://birch/say', init(body, 10000)).catch(() => null)
@@ -181,12 +188,22 @@ async function hold($, e, next) {
   return answers ? { ...theirs, decision: { behavior: 'allow', updatedInput: { ...e.tool_input, answers } } } : theirs
 }
 
+// A line for each site, at the end of what a command said, whether that failed or not. Claude's words for a question: a site that a
+// rule denies has the like line and raises none.
+const REFUSED = /^deny network-outbound (\S+?)(?::\d+)? \(.*The user is asked once your turn ends/gm
+function refused($, result) {
+  const said = typeof result === 'string' ? result : result?.stderr, before = sites.size
+  if (typeof said === 'string') for (const [, host] of said.matchAll(REFUSED)) sites.add(host)
+  if (sites.size > before && turn === null) moved($) // a subagent's command: the question comes at once
+}
+
 async function command($, e, next) {
   const mine = { turn: e.agentId === undefined ? turn : null }
   mine.done = new Promise(resolve => { mine.over = resolve })
   commands.set(e.tool_use_id, mine)
   try {
     const r = await next(e), task = r?.result?.backgroundTaskId ?? r?.result?.taskId
+    refused($, r?.result)
     if (task) { left.set(task, mine.turn); tell() }
     return r
   } finally { commands.delete(e.tool_use_id); mine.over() }
@@ -198,7 +215,13 @@ export function register(on) {
   on('plugin.register', { name: 'birch-status' }, ($, e, next) => { noteStatus(e); return next(e) })
   on('session.start', async ($, e, next) => { await begin($); return next(e) })
   // Again after /clear and /resume: the same process, another session.
-  on('classic.SessionStart', async ($, e, next) => { session = e.session_id; shut = false; await moved($); return next(e) })
+  on('classic.SessionStart', async ($, e, next) => {
+    session = e.session_id
+    shut = false
+    if (e.source === 'clear') sites.clear() // not after /compact: the question stays
+    await moved($)
+    return next(e)
+  })
   on('session.end', async ($, e, next) => { await moved($); return next(e) })
   on('state.set', { plugin: 'engine', key: 'mode' }, ($, e, next) => { moved($); return next(e) })
   on('state.set', { plugin: 'engine', key: 'rules' }, ($, e, next) => { moved($); return next(e) })
@@ -212,13 +235,20 @@ export function register(on) {
   on('session.stop', ($, e, next) => { if (e.source === 'user' && e.isTurnRunning && !stop) { shut = true; moved($) } return next(e) })
   on('prompt.submit', async ($, e, next) => {
     if (e.origin?.kind === 'task-notification') for (const task of [...left.keys()]) if (e.text.includes(task)) left.delete(task)
-    if (e.origin?.kind === 'composer') { shut = false; await moved($) }
+    // Typed while a turn ran it waited for that one's end, or went into it: Claude asks after it all the same.
+    isNext = e.origin?.kind === 'composer' && e.turnId === undefined
+    const allowed = opened(e)
+    for (const host of allowed) if (!sites.delete(host)) sites.delete(UNNAMED)
+    if (e.origin?.kind === 'composer') shut = false
+    if (e.origin?.kind === 'composer' || allowed.length) await moved($)
     return next(e)
   })
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       turn = e.turnId
       shut = false
+      if (isNext) sites.clear()
+      isNext = false
       await moved($)
     }
     return next(e)
@@ -234,6 +264,11 @@ export function register(on) {
   on('classic.Stop', ($, e, next) => {
     if (Array.isArray(e.background_tasks))
       left = new Map(e.background_tasks.filter(t => t.type === 'shell' || t.type === 'monitor').map(t => [t.id, left.get(t.id) ?? null]))
+    return next(e)
+  })
+  // Of what a command in the background was refused this is the only sign, 6 s after Claude came to rest.
+  on('classic.Notification', async ($, e, next) => {
+    if (e.notification_type === 'permission_prompt' && turn === null && waiting === null && !sites.size) { sites.add(UNNAMED); await moved($) }
     return next(e)
   })
   on('tool.call', { tool: 'Bash' }, command)

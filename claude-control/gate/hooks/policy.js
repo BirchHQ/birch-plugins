@@ -12,6 +12,16 @@ export function noteStatus(plugin) {
   loaded.add(JSON.stringify({ root: plugin.root, provides: plugin.provides, unread: plugin.unread }))
 }
 
+// The sites somebody at the computer let the sandbox's commands reach. For the session alone no rule says so and the settings do
+// not either: only the prompt with which Claude then goes on by itself. Told as the rule it is when it is allowed for good.
+const sites = new Set()
+export function opened(prompt) {
+  if (prompt.origin?.kind !== 'auto-continuation' || !prompt.text.startsWith('The network filter now allows ')) return []
+  const hosts = [...prompt.text.matchAll(/"([^"]+?)(?::\d+)?"/g)].map(([, host]) => host)
+  for (const host of hosts) sites.add(`allow session SandboxNetworkAccess(domain:${host})`)
+  return hosts
+}
+
 // What lets the agent act without asking, in the engine's own words. Null is what could not be read. The gate holds the
 // same file, byte for byte. Never call it from a hook: whatever a hook awaits, it reads the moment the hook began.
 // It always answers: the loops that ask would end with an error, and Birch would go on showing what it heard last.
@@ -33,7 +43,7 @@ async function read($) {
   } catch {}
   const said = {
     mode: mode.value ?? null,
-    rules: rules.value?.rules?.map(r => `${r.behavior} ${r.source} ${r.rule}`).sort() ?? null,
+    rules: rules.value?.rules?.map(r => `${r.behavior} ${r.source} ${r.rule}`).concat(...sites).sort() ?? null,
     plugins: plugins.value?.filter(p => p.scope !== 'builtin').map(p => `${p.state} ${p.scope} ${p.name}`).sort() ?? null,
     sandbox, hooks,
     folders: rules.value?.directories?.map(d => `${d.source} ${d.path}`).sort() ?? null,
