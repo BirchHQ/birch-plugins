@@ -10,10 +10,12 @@ const REST_MS = 500, REST_MAX_MS = 10000 // between tries, once Birch does not a
 const GATE_MS = 500 // the gate answers from the same process, in a few milliseconds
 
 let tab = '', run = '', session = ''
+let config = null // the folder of Claude's configuration: Birch looks there for the keyboard shortcuts (keybindings.json)
 let position = 0 // grows with every turn, every dialog that opens or closes, every change of the mode, the rules or the plugins
 let turn = null // the turn of the main conversation that runs
 let waiting = null // what a dialog on the screen waits for, in Claude's own words
 let sites = new Set() // hosts the network sandbox refused, whose question is not known to be gone; UNNAMED is one only its notification told of
+let loose = false // a command went to the background since the person's last prompt: that it was refused a site no hook tells, and the notification comes late
 let isNext = false // the last prompt came from the person while no turn ran: the turn it begins closes the question
 let shut = false // after Esc on a running turn Claude takes nothing from a plugin until the person sends something
 let calls = [] // the agent's questions under way
@@ -33,6 +35,12 @@ const topic = input => JSON.stringify(input?.questions?.map(q => q.question))
 // Claude asks about a refused site once no turn runs, in two lines above the prompt that are no dialog: `session.state` stays
 // idle. The refusal itself is the first sign. That the person said no, no event tells: then it stands until their next message.
 const asksSite = () => turn === null && sites.size > 0
+
+// Claude asks about none of them any more. What runs in the background may be refused the next one.
+function over() {
+  sites.clear()
+  loose = left.size > 0
+}
 
 // The gate reads this one, inside the same process: Birch may hear of a change later than Claude lets a message in.
 function moved($) {
@@ -72,7 +80,7 @@ async function report($) {
     const p = await policy($), behind = await background($), gate = await guarded($).catch(() => false)
     const body = {
       tab, run, session, position, turn, waiting: waiting ?? (asksSite() ? 'sandbox request' : null), shut, ...p, background: behind, gate,
-      question: question && { id: question.id, input: question.input }, results: sent, asked: answers,
+      question: question && { id: question.id, input: question.input }, results: sent, asked: answers, heard: !loose, config,
     }
     const heard = await $.http.fetch('http://birch/say', init(body, 10000)).catch(() => null)
     if (heard?.status === 409) return
@@ -154,6 +162,8 @@ async function begin($) {
   if (await $.env.get('CLAUDE_JOB_DIR')) return
   tab = await $.env.get('BIRCH_TAB_ID') ?? ''
   if (!tab) return
+  const home = await $.env.get('HOME')
+  config = await $.env.get('CLAUDE_CONFIG_DIR') || (home ? `${home}/.claude` : null)
   run = crypto.randomUUID()
   session = await $.session.id()
   // Out of the hook's own time, and so out of its reads.
@@ -204,7 +214,7 @@ async function command($, e, next) {
   try {
     const r = await next(e), task = r?.result?.backgroundTaskId ?? r?.result?.taskId
     refused($, r?.result)
-    if (task) { left.set(task, mine.turn); tell() }
+    if (task) { left.set(task, mine.turn); loose = true; tell() }
     return r
   } finally { commands.delete(e.tool_use_id); mine.over() }
 }
@@ -218,7 +228,7 @@ export function register(on) {
   on('classic.SessionStart', async ($, e, next) => {
     session = e.session_id
     shut = false
-    if (e.source === 'clear') sites.clear() // not after /compact: the question stays
+    if (e.source === 'clear') over() // not after /compact: the question stays
     await moved($)
     return next(e)
   })
@@ -247,7 +257,7 @@ export function register(on) {
     if (e.agentId === undefined) {
       turn = e.turnId
       shut = false
-      if (isNext) sites.clear()
+      if (isNext) over()
       isNext = false
       await moved($)
     }
@@ -264,6 +274,7 @@ export function register(on) {
   on('classic.Stop', ($, e, next) => {
     if (Array.isArray(e.background_tasks))
       left = new Map(e.background_tasks.filter(t => t.type === 'shell' || t.type === 'monitor').map(t => [t.id, left.get(t.id) ?? null]))
+    if (left.size) loose = true
     return next(e)
   })
   // Of what a command in the background was refused this is the only sign, 6 s after Claude came to rest.
