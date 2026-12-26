@@ -8,15 +8,17 @@ import { noteStatus, opened, policy, same } from './policy.js'
 const STOP_MS = 5000
 const REST_MS = 500, REST_MAX_MS = 10000 // between tries, once Birch does not answer: it may be gone for good
 const GATE_MS = 500 // the gate answers from the same process, in a few milliseconds
+const SEEN_MS = 3000 // a prompt that comes within half a second of Claude's question about a site leaves it standing
 
 let tab = '', run = '', session = ''
 let config = null // the folder of Claude's configuration: Birch looks there for the keyboard shortcuts (keybindings.json)
 let position = 0 // grows with every turn, every dialog that opens or closes, every change of the mode, the rules or the plugins
+let movedAt = 0 // when it last grew: a question that came or came back did so then
 let turn = null // the turn of the main conversation that runs
 let waiting = null // what a dialog on the screen waits for, in Claude's own words
 let sites = new Set() // hosts the network sandbox refused, whose question is not known to be gone; UNNAMED is one only its notification told of
-let loose = false // a command went to the background since the person's last prompt: that it was refused a site no hook tells, and the notification comes late
-let isNext = false // the last prompt came from the person while no turn ran: the turn it begins closes the question
+let loose = false // a command went to the background in this session: that it was refused sites no hook tells, and the notification comes late
+let isNext = false // the last prompt came from the person while no turn ran, and not at once: the turn it begins closes the question on the screen
 let shut = false // after Esc on a running turn Claude takes nothing from a plugin until the person sends something
 let calls = [] // the agent's questions under way
 let question = null // the one that may be answered from elsewhere
@@ -34,17 +36,15 @@ const topic = input => JSON.stringify(input?.questions?.map(q => q.question))
 
 // Claude asks about a refused site once no turn runs, in two lines above the prompt that are no dialog: `session.state` stays
 // idle. The refusal itself is the first sign. That the person said no, no event tells: then it stands until their next message.
+// It asks about one site at a time, the last one first, and a message closes that one alone: the next comes after the turn. So
+// there are never more questions than sites here, and there may be fewer.
 const asksSite = () => turn === null && sites.size > 0
-
-// Claude asks about none of them any more. What runs in the background may be refused the next one.
-function over() {
-  sites.clear()
-  loose = left.size > 0
-}
+const closeOne = () => sites.delete([...sites].at(-1))
 
 // The gate reads this one, inside the same process: Birch may hear of a change later than Claude lets a message in.
 function moved($) {
   position++
+  movedAt = Date.now()
   tell()
   return $.state.set({ plugin: 'birch-remote', key: 'position' }, position).catch(() => {})
 }
@@ -228,7 +228,7 @@ export function register(on) {
   on('classic.SessionStart', async ($, e, next) => {
     session = e.session_id
     shut = false
-    if (e.source === 'clear') over() // not after /compact: the question stays
+    if (e.source === 'clear') { sites.clear(); loose = left.size > 0 } // not after /compact: the questions stay
     await moved($)
     return next(e)
   })
@@ -246,7 +246,7 @@ export function register(on) {
   on('prompt.submit', async ($, e, next) => {
     if (e.origin?.kind === 'task-notification') for (const task of [...left.keys()]) if (e.text.includes(task)) left.delete(task)
     // Typed while a turn ran it waited for that one's end, or went into it: Claude asks after it all the same.
-    isNext = e.origin?.kind === 'composer' && e.turnId === undefined
+    isNext = e.origin?.kind === 'composer' && e.turnId === undefined && Date.now() - movedAt >= SEEN_MS
     const allowed = opened(e)
     for (const host of allowed) if (!sites.delete(host)) sites.delete(UNNAMED)
     if (e.origin?.kind === 'composer') shut = false
@@ -257,7 +257,7 @@ export function register(on) {
     if (e.agentId === undefined) {
       turn = e.turnId
       shut = false
-      if (isNext) over()
+      if (isNext) closeOne()
       isNext = false
       await moved($)
     }
