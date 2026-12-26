@@ -1,7 +1,7 @@
 // The gate. A message birch-remote gave to Claude waits until Claude takes it up; this hook then asks Birch whether it
 // may still enter. Only "yes" lets it in: silence, an error and any other word drop it, and birch-remote hears so.
 import { link } from './link.js'
-import { policy, same } from './policy.js'
+import { noteStatus, policy, same } from './policy.js'
 
 const YES_MS = 2000
 
@@ -36,6 +36,8 @@ function stand($, id) {
 
 export function register(on) {
   if (!link) return
+  // It only listens: whoever has the name loads as ever.
+  on('plugin.register', { name: 'birch-status' }, ($, e, next) => { noteStatus(e); return next(e) })
   on('session.start', async ($, e, next) => {
     // A copy of the session that Claude runs in the background carries the tab's variable too, and is no tab.
     tab = await $.env.get('CLAUDE_JOB_DIR') ? '' : await $.env.get('BIRCH_TAB_ID') ?? ''

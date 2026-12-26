@@ -2,8 +2,15 @@
 // with the one before it, so what is longer counts as not read.
 const MOST = 1 << 19
 
-const PARTS = ['mode', 'rules', 'plugins', 'sandbox', 'hooks', 'folders', 'origins']
+const PARTS = ['mode', 'rules', 'plugins', 'sandbox', 'hooks', 'folders', 'origins', 'status']
 const unread = () => Object.fromEntries(PARTS.map(part => [part, null]))
+
+// Every plugin called `birch-status` as the engine read it off its folder on loading it: which folder, and all it brings. A name
+// anybody may take; that it brings nothing but Birch's own hooks is what the engine found, not what the plugin says.
+const loaded = new Set()
+export function noteStatus(plugin) {
+  loaded.add(JSON.stringify({ root: plugin.root, provides: plugin.provides, unread: plugin.unread }))
+}
 
 // What lets the agent act without asking, in the engine's own words. Null is what could not be read. The gate holds the
 // same file, byte for byte. Never call it from a hook: whatever a hook awaits, it reads the moment the hook began.
@@ -31,6 +38,7 @@ async function read($) {
     sandbox, hooks,
     folders: rules.value?.directories?.map(d => `${d.source} ${d.path}`).sort() ?? null,
     origins,
+    status: [...loaded].sort(), // one the engine loaded before it asked this plugin is not here: then Birch knows none for its own
   }
   return JSON.stringify(said).length > MOST ? unread() : said
 }

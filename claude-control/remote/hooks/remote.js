@@ -3,7 +3,7 @@
 // nobody else, over the private socket that link.js names. The gate plugin beside it asks Birch again before a message
 // enters: a plugin does not hear a prompt of its own.
 import { link } from './link.js'
-import { policy, same } from './policy.js'
+import { noteStatus, policy, same } from './policy.js'
 
 const STOP_MS = 5000
 const REST_MS = 500, REST_MAX_MS = 10000 // between tries, once Birch does not answer: it may be gone for good
@@ -194,6 +194,8 @@ async function command($, e, next) {
 
 export function register(on) {
   if (!link) return
+  // It only listens: whoever has the name loads as ever.
+  on('plugin.register', { name: 'birch-status' }, ($, e, next) => { noteStatus(e); return next(e) })
   on('session.start', async ($, e, next) => { await begin($); return next(e) })
   // Again after /clear and /resume: the same process, another session.
   on('classic.SessionStart', async ($, e, next) => { session = e.session_id; shut = false; await moved($); return next(e) })
