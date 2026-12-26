@@ -1,3 +1,7 @@
+// In characters, all of it together. Claude sends 4 MiB in a request and no more: a policy that did not go would leave Birch
+// with the one before it, so what is longer counts as not read.
+const MOST = 1 << 19
+
 // What lets the agent act without asking, in the engine's own words. Null is what could not be read. The gate holds the
 // same file, byte for byte. Never call it from a hook: whatever a hook awaits, it reads the moment the hook began.
 export async function policy($) {
@@ -12,7 +16,7 @@ export async function policy($) {
     hooks = JSON.stringify([all.PreToolUse ?? [], all.PermissionRequest ?? []])
     origins = await originsOf($)
   } catch {}
-  return {
+  const said = {
     mode: mode.value ?? null,
     rules: rules.value?.rules?.map(r => `${r.behavior} ${r.source} ${r.rule}`).sort() ?? null,
     plugins: plugins.value?.filter(p => p.scope !== 'builtin').map(p => `${p.state} ${p.scope} ${p.name}`).sort() ?? null,
@@ -20,6 +24,7 @@ export async function policy($) {
     folders: rules.value?.directories?.map(d => `${d.source} ${d.path}`).sort() ?? null,
     origins,
   }
+  return JSON.stringify(said).length > MOST ? Object.fromEntries(Object.keys(said).map(part => [part, null])) : said
 }
 
 // The engine's list of plugins names no catalogue, and anybody's plugin may have the name of Birch's: only the settings say
