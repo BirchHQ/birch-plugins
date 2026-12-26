@@ -55,6 +55,11 @@ function mayAskUnheard({ mode, sandbox }) {
   try { return mode === null || mode === 'auto' || ![undefined, false].includes(JSON.parse(sandbox).enabled) } catch { return true }
 }
 
+// In vim mode a letter behind an Escape is a command, and one of them leads out of the line. What cannot be read counts as on.
+async function isPlain($) {
+  try { return [undefined, null, 'normal'].includes(await $.settings.read({ key: 'editorMode' })) } catch { return false }
+}
+
 // The two of them alone, and often: the sandbox may go on and off again between two words to Birch, and what a command left behind in that time
 // is held by it all the same. In a hook they are read as they were when it began.
 async function look($) {
@@ -124,7 +129,7 @@ async function report($) {
     await $.state.set({ plugin: 'birch-remote', key: 'asks' }, { sites: [...sites], isTold }).catch(() => {})
     const body = {
       tab, run, session, position, turn, waiting: waiting ?? (asksSite() ? 'sandbox request' : null), shut, ...p, background: behind, gate,
-      question: question && { id: question.id, input: question.input }, results: sent, asked: answers, heard: !isUnheard, config,
+      question: question && { id: question.id, input: question.input }, results: sent, asked: answers, heard: !isUnheard, config, plain: await isPlain($),
       // While it is busy the engine does not tell of a dialog that a command opens (/permissions, /sandbox), and a subagent in the background
       // keeps it so past the turn. Only once it has said that it is idle would it tell.
       atRest: stands === 'idle' && turn === null,
