@@ -2,9 +2,15 @@
 // with the one before it, so what is longer counts as not read.
 const MOST = 1 << 19
 
+const PARTS = ['mode', 'rules', 'plugins', 'sandbox', 'hooks', 'folders', 'origins']
+const unread = () => Object.fromEntries(PARTS.map(part => [part, null]))
+
 // What lets the agent act without asking, in the engine's own words. Null is what could not be read. The gate holds the
 // same file, byte for byte. Never call it from a hook: whatever a hook awaits, it reads the moment the hook began.
-export async function policy($) {
+// It always answers: the loops that ask would end with an error, and Birch would go on showing what it heard last.
+export const policy = $ => read($).catch(unread)
+
+async function read($) {
   const mode = await $.state.get({ plugin: 'engine', key: 'mode' })
   const rules = await $.state.get({ plugin: 'engine', key: 'rules' })
   // The settings do not name the hooks a plugin brings: who is loaded is all that can be told of those.
@@ -24,7 +30,7 @@ export async function policy($) {
     folders: rules.value?.directories?.map(d => `${d.source} ${d.path}`).sort() ?? null,
     origins,
   }
-  return JSON.stringify(said).length > MOST ? Object.fromEntries(Object.keys(said).map(part => [part, null])) : said
+  return JSON.stringify(said).length > MOST ? unread() : said
 }
 
 // The engine's list of plugins names no catalogue, and anybody's plugin may have the name of Birch's: only the settings say
@@ -43,4 +49,4 @@ async function originsOf($) {
 
 // What could not be read equals nothing, not even itself.
 const alike = (one, other) => one !== null && JSON.stringify(one) === JSON.stringify(other)
-export const same = (a, b) => ['mode', 'rules', 'plugins', 'sandbox', 'hooks', 'folders', 'origins'].every(part => alike(a[part], b[part]))
+export const same = (a, b) => PARTS.every(part => alike(a[part], b[part]))

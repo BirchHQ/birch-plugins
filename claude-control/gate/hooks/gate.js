@@ -7,7 +7,8 @@ const YES_MS = 2000
 
 let tab = '', session = '', asks = [], call = null, wake = null
 
-// What stands at this moment. A loop reads it: in the hook itself every read shows the moment the hook began.
+// What stands at this moment. A loop reads it: in the hook itself every read shows the moment the hook began. Nothing starts
+// that loop again, so no error may end it: what it could not read is null, and Birch lets nothing in on that.
 const now = () => new Promise(resolve => { asks.push(resolve); wake?.() })
 
 async function read($) {
@@ -16,13 +17,14 @@ async function read($) {
     if (call !== null) {
       const heard = call
       call = null
-      await $.state.set({ plugin: 'birch-remote-gate', key: 'heard' }, heard)
+      await $.state.set({ plugin: 'birch-remote-gate', key: 'heard' }, heard).catch(() => {}) // then birch-remote sends no message
     }
     if (!asks.length) continue
     const these = asks
     asks = []
     const seen = await policy($)
-    seen.position = (await $.state.get({ plugin: 'birch-remote', key: 'position' })).value ?? null
+    const position = await $.state.get({ plugin: 'birch-remote', key: 'position' }).catch(() => null)
+    seen.position = position?.value ?? null
     for (const answer of these) answer(seen)
   }
 }

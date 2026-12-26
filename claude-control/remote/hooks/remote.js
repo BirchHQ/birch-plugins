@@ -55,13 +55,14 @@ async function background($) {
   return left.size > 0 || agents.some(a => a.status === 'running' || a.taskStatus === 'running')
 }
 
-// This loop and the next stand outside every hook, and read the engine as it is now.
+// This loop and the next stand outside every hook, and read the engine as it is now. Nothing starts a loop that has ended:
+// whatever cannot be read or written is told as unknown, and the loop goes on.
 async function report($) {
   for (let rest = REST_MS; ;) {
     if (!dirty) await new Promise(resolve => { wake = resolve })
     dirty = false
     const sent = [...results], answers = asked // before anything is read: what is told answers this very question
-    const p = await policy($), behind = await background($), gate = await guarded($)
+    const p = await policy($), behind = await background($), gate = await guarded($).catch(() => false)
     const body = {
       tab, run, session, position, turn, waiting, shut, ...p, background: behind, gate,
       question: question && { id: question.id, input: question.input }, results: sent, asked: answers,
