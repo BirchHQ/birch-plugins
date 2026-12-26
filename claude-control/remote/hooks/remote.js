@@ -3,13 +3,14 @@
 // nobody else, over the private socket that link.js names. The gate plugin beside it asks Birch again before a message
 // enters: a plugin does not hear a prompt of its own.
 import { link } from './link.js'
-import { noteStatus, opened, policy, same } from './policy.js'
+import { noteStatus, opened, policy, reachedSoFar, same } from './policy.js'
 
 const STOP_MS = 5000
 const REST_MS = 500, REST_MAX_MS = 10000 // between tries, once Birch does not answer: it may be gone for good
 const GATE_MS = 500 // the gate answers from the same process, in a few milliseconds
 const SEEN_MS = 3000 // a prompt that comes within half a second of Claude's question about a site leaves it standing
 const QUIET_MS = 15000 // Claude looks every 6 s whether it has to tell of a question, and does once no key has come for 6 s
+const LOOK_MS = 1000 // Claude itself takes about a second to see that its settings are others
 
 let tab = '', run = '', session = ''
 let config = null // the folder of Claude's configuration: Birch looks there for the keyboard shortcuts (keybindings.json)
@@ -17,11 +18,13 @@ let position = 0 // grows with every turn, every dialog that opens or closes, ev
 let movedAt = 0 // when it last grew: a question that came or came back did so then
 let turn = null // the turn of the main conversation that runs
 let waiting = null // what a dialog on the screen waits for, in Claude's own words
-let sites = new Set() // hosts the network sandbox refused, whose question is not known to be gone; UNNAMED is one only its notification told of
+let stands = null // the engine's own word for the session: idle, busy, waiting. Null until it has said one: a load may come in the middle of a turn
+let sites = new Set() // what the sandbox refused, a host or a path, whose question is not known to be gone; UNNAMED is one that no name came with
 let isUnheard = false // Claude may ask, or have asked, what no hook tells: see mayAskUnheard. It stays so to the end of this Claude
 let closes // the site whose question the turn that begins next closes: the one on the screen when the person sent their last prompt
 let isTold = false // since the last turn began Claude has told of a question by its notification
 let busyAt = null // since when the session is busy
+let work = null // wakes the loop that looks at the sandbox while Claude works
 let shut = false // after Esc on a running turn Claude takes nothing from a plugin until the person sends something
 let calls = [] // the agent's questions under way
 let question = null // the one that may be answered from elsewhere
@@ -50,6 +53,32 @@ const shown = since => since - movedAt >= SEEN_MS ? [...sites].at(-1) : undefine
 // known, nor that one does. What cannot be read counts as on.
 function mayAskUnheard({ mode, sandbox }) {
   try { return mode === null || mode === 'auto' || ![undefined, false].includes(JSON.parse(sandbox).enabled) } catch { return true }
+}
+
+// The two of them alone, and often: the sandbox may go on and off again between two words to Birch, and what a command left behind in that time
+// is held by it all the same. In a hook they are read as they were when it began.
+async function look($) {
+  if (isUnheard) return
+  let mode = null, sandbox = null
+  try {
+    mode = (await $.state.get({ plugin: 'engine', key: 'mode' })).value ?? null
+    sandbox = JSON.stringify(await $.settings.read({ key: 'sandbox' }) ?? {})
+  } catch {}
+  if (mayAskUnheard({ mode, sandbox })) unheard()
+}
+
+function unheard() {
+  isUnheard = true
+  tell()
+}
+
+// While Claude works: whatever runs a command then, a skill or the person's own `!` too. Outside every hook, so as it is now.
+async function watch($) {
+  while (!isUnheard) {
+    if (stands !== null && stands !== 'busy' && !commands.size) await new Promise(resolve => { work = resolve })
+    await look($)
+    await $.clock.sleep(LOOK_MS)
+  }
 }
 
 // The gate reads this one, inside the same process: Birch may hear of a change later than Claude lets a message in.
@@ -90,10 +119,15 @@ async function report($) {
     const sent = [...results], answers = asked // before anything is read: what is told answers this very question
     const p = await policy($), behind = await background($), gate = await guarded($).catch(() => false)
     isUnheard ||= mayAskUnheard(p)
-    if (isUnheard) await $.state.set({ plugin: 'birch-remote', key: 'unheard' }, true).catch(() => {}) // for the next load of this plugin
+    // For the next load of this plugin, which begins with nothing.
+    if (isUnheard) await $.state.set({ plugin: 'birch-remote', key: 'unheard' }, true).catch(() => {})
+    await $.state.set({ plugin: 'birch-remote', key: 'asks' }, { sites: [...sites], isTold }).catch(() => {})
     const body = {
       tab, run, session, position, turn, waiting: waiting ?? (asksSite() ? 'sandbox request' : null), shut, ...p, background: behind, gate,
       question: question && { id: question.id, input: question.input }, results: sent, asked: answers, heard: !isUnheard, config,
+      // While it is busy the engine does not tell of a dialog that a command opens (/permissions, /sandbox), and a subagent in the background
+      // keeps it so past the turn. Only once it has said that it is idle would it tell.
+      atRest: stands === 'idle' && turn === null,
     }
     const heard = await $.http.fetch('http://birch/say', init(body, 10000)).catch(() => null)
     if (heard?.status === 409) return
@@ -180,8 +214,11 @@ async function begin($) {
   run = crypto.randomUUID()
   session = await $.session.id()
   isUnheard = (await $.state.get({ plugin: 'birch-remote', key: 'unheard' })).value === true
+  const asks = (await $.state.get({ plugin: 'birch-remote', key: 'asks' })).value
+  if (asks) { sites = new Set([...asks.sites, ...sites]); isTold = asks.isTold }
   // Out of the hook's own time, and so out of its reads.
   $.clock.after(1, () => report($))
+  $.clock.after(1, () => watch($))
   $.clock.after(1, () => obey($))
   await moved($)
 }
@@ -212,14 +249,20 @@ async function hold($, e, next) {
   return answers ? { ...theirs, decision: { behavior: 'allow', updatedInput: { ...e.tool_input, answers } } } : theirs
 }
 
-// A line for each site, at the end of what a command said, whether that failed or not. Claude's words for a question: a site that a
-// rule denies has the like line and raises none.
-const REFUSED = /^deny network-outbound (\S+?)(?::\d+)? \(.*The user is asked once your turn ends/gm
-function refused($, result) {
+// Claude's words for a question, in what a tool said, whether that failed or not: a site that a rule denies has the like line and raises none.
+// Before them stands what was refused: a site to a command, one to WebFetch, a path, or this computer's own ports, which Claude opens by the
+// name "localhost". In other words than these it is told without a name, but not where the words may be those of a text about it: a skill's.
+const ASKED = 'The user is asked once your turn ends'
+const REFUSED = new RegExp('^(?:Error: )?(?:deny network-outbound (\\S+?)(?::\\d+)? \\(|The network filter blocked this request to (\\S+?)(?::\\d+)?: '
+  + '|The sandbox keeps (.+?) closed until |(Local ports) and sockets are closed.*\\n).*' + ASKED, 'gm')
+function refused($, result, others = [UNNAMED]) {
   const said = typeof result === 'string' ? result : result?.stderr, before = sites.size
-  if (typeof said === 'string') for (const [, host] of said.matchAll(REFUSED)) {
-    sites.add(host)
-    if (closes === host) closes = undefined // refused anew after the prompt that would have closed it
+  if (typeof said === 'string' && said.includes(ASKED)) {
+    const names = [...said.matchAll(REFUSED)].map(([, site, fetched, path, ports]) => site ?? fetched ?? path ?? (ports && 'localhost'))
+    for (const name of names.length ? names : others) {
+      sites.add(name)
+      if (closes === name) closes = undefined // refused anew after the prompt that would have closed it
+    }
   }
   if (sites.size > before && turn === null) moved($) // a subagent's command, whose question comes at once, or a slash command's before its turn
 }
@@ -228,7 +271,9 @@ async function command($, e, next) {
   const mine = { turn: e.agentId === undefined ? turn : null }
   mine.done = new Promise(resolve => { mine.over = resolve })
   commands.set(e.tool_use_id, mine)
+  work?.()
   try {
+    await look($)
     const r = await next(e), task = r?.result?.backgroundTaskId ?? r?.result?.taskId
     refused($, r?.result)
     if (task) { left.set(task, mine.turn); tell() }
@@ -245,6 +290,7 @@ export function register(on) {
   on('classic.SessionStart', async ($, e, next) => {
     session = e.session_id
     shut = false
+    if (e.source !== 'compact') stands ??= 'idle' // Claude has just begun, and says nothing of it before its first turn
     if (e.source === 'clear') sites.clear() // not after /compact: the questions stay
     await moved($)
     return next(e)
@@ -257,6 +303,8 @@ export function register(on) {
   on('session.state', ($, e, next) => {
     const now = e.status === 'waiting' ? e.waitingFor ?? 'dialog open' : null
     busyAt = e.status === 'busy' ? busyAt ?? Date.now() : null
+    stands = e.status
+    if (stands === 'busy') work?.()
     if (now !== waiting) { waiting = now; moved($) } else tell()
     return next(e)
   })
@@ -266,7 +314,8 @@ export function register(on) {
     // Typed while a turn ran it waited for that one's end, or went into it: Claude asks after it all the same. So it does after a plugin's.
     closes = e.origin?.kind === 'composer' && e.turnId === undefined ? shown(Date.now()) : undefined
     const allowed = opened(e)
-    for (const host of allowed) if (!sites.delete(host)) sites.delete(UNNAMED)
+    for (const name of allowed) if (!sites.delete(name)) sites.delete(UNNAMED)
+    if (allowed.length) await $.state.set({ plugin: 'birch-remote', key: 'opened' }, reachedSoFar()).catch(() => {})
     if (e.origin?.kind === 'composer') shut = false
     if (e.origin?.kind === 'composer' || allowed.length) await moved($)
     return next(e)
@@ -302,8 +351,9 @@ export function register(on) {
     const isAtRest = turn === null && waiting === null
     if (e.notification_type === 'permission_prompt') {
       isTold = true
+      tell()
       // Of what a process in the background was refused this is the only sign: 6 s after the question, and 6 to 12 after the last key.
-      if (isAtRest && !sites.size) { sites.add(UNNAMED); isUnheard = true; await moved($) }
+      if (isAtRest && !sites.size) { sites.add(UNNAMED); unheard(); await moved($) }
     }
     // Claude says that it waits for input a minute after the turn, when no key has come since. A question on the screen it would have told of
     // long before: with nothing told there is none, whatever became of those on the list.
@@ -312,8 +362,11 @@ export function register(on) {
   })
   on('tool.call', { tool: 'Bash' }, command)
   on('tool.call', { tool: 'Monitor' }, command)
+  on('tool.call', { tool: 'WebFetch' }, async ($, e, next) => { const r = await next(e); refused($, r?.result); return r })
+  // The auto mode's check has blocked a call, and Claude may ask about it. A subagent may be in that mode by itself, and planning has the check too.
+  on('classic.PermissionDenied', ($, e, next) => { unheard(); return next(e) })
   // The commands inside a slash command or a skill run before the model reads it, by no tool: what they said stands in its text.
-  on('skill.prompt', ($, e, next) => { refused($, e.text); return next(e) })
+  on('skill.prompt', ($, e, next) => { refused($, e.text, []); return next(e) })
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
     const mine = { topic: topic(e) }
     calls.push(mine)

@@ -12,14 +12,20 @@ export function noteStatus(plugin) {
   loaded.add(JSON.stringify({ root: plugin.root, provides: plugin.provides, unread: plugin.unread }))
 }
 
-// The sites somebody at the computer let the sandbox's commands reach. For the session alone no rule says so and the settings do
-// not either: only the prompt with which Claude then goes on by itself. Told as the rule it is when it is allowed for good.
-const sites = new Set()
+// The sites and the paths somebody at the computer let the sandbox's commands reach. For the session alone no rule says so and the
+// settings do not either: only the prompt with which Claude then goes on by itself. A site is told as the rule it is when it is allowed
+// for good; for a path the word is Birch's own. birch-remote keeps them in its state: a new load of a plugin begins with none.
+const reached = new Set()
+export function reachedSoFar() {
+  return [...reached]
+}
 export function opened(prompt) {
-  if (prompt.origin?.kind !== 'auto-continuation' || !prompt.text.startsWith('The network filter now allows ')) return []
-  const hosts = [...prompt.text.matchAll(/"([^"]+?)(?::\d+)?"/g)].map(([, host]) => host)
-  for (const host of hosts) sites.add(`allow session SandboxNetworkAccess(domain:${host})`)
-  return hosts
+  if (prompt.origin?.kind !== 'auto-continuation') return []
+  const isSite = prompt.text.startsWith('The network filter now allows ')
+  if (!isSite && !prompt.text.startsWith('The sandbox no longer keeps ')) return []
+  const names = [...prompt.text.matchAll(isSite ? /"([^"]+?)(?::\d+)?"/g : /"([^"]+)"/g)].map(([, name]) => name)
+  for (const name of names) reached.add(`allow session ${isSite ? 'SandboxNetworkAccess(domain:' : 'SandboxPathAccess(path:'}${name})`)
+  return names
 }
 
 // What lets the agent act without asking, in the engine's own words. Null is what could not be read. The gate holds the
@@ -34,6 +40,8 @@ async function read($) {
   const rules = await $.state.get({ plugin: 'engine', key: 'rules' })
   // The settings do not name the hooks a plugin brings: who is loaded is all that can be told of those.
   const plugins = await $.state.get({ plugin: 'engine', key: 'plugins' })
+  const kept = await $.state.get({ plugin: 'birch-remote', key: 'opened' })
+  for (const rule of kept.value ?? []) reached.add(rule)
   let sandbox = null, hooks = null, origins = null
   try {
     sandbox = JSON.stringify(await $.settings.read({ key: 'sandbox' }) ?? {})
@@ -43,7 +51,7 @@ async function read($) {
   } catch {}
   const said = {
     mode: mode.value ?? null,
-    rules: rules.value?.rules?.map(r => `${r.behavior} ${r.source} ${r.rule}`).concat(...sites).sort() ?? null,
+    rules: rules.value?.rules?.map(r => `${r.behavior} ${r.source} ${r.rule}`).concat(...reached).sort() ?? null,
     plugins: plugins.value?.filter(p => p.scope !== 'builtin').map(p => `${p.state} ${p.scope} ${p.name}`).sort() ?? null,
     sandbox, hooks,
     folders: rules.value?.directories?.map(d => `${d.source} ${d.path}`).sort() ?? null,
