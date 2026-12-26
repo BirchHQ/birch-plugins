@@ -41,6 +41,10 @@ codex plugin add birch-status@birch
 
 Start a new agent session afterwards. Codex also asks you to review and trust the new hooks: open `/hooks` in the new session.
 
+## Changing a plugin
+
+Run `.github/check.sh` before a commit. It looks for the faults that keep a plugin from loading without a word: by the text of the plugins, and by `claude plugin validate --strict` where Claude Code is on the `PATH` (or `CLAUDE` names it).
+
 ## Reporting a security issue
 
 Use [private vulnerability reporting](https://github.com/BirchHQ/birch-code/security/advisories/new). Do not open a public issue for a suspected vulnerability. See [SECURITY.md](SECURITY.md).

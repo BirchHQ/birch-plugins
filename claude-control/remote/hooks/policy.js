@@ -8,7 +8,9 @@ const unread = () => Object.fromEntries(PARTS.map(part => [part, null]))
 // What lets the agent act without asking, in the engine's own words. Null is what could not be read. The gate holds the
 // same file, byte for byte. Never call it from a hook: whatever a hook awaits, it reads the moment the hook began.
 // It always answers: the loops that ask would end with an error, and Birch would go on showing what it heard last.
-export const policy = $ => read($).catch(unread)
+export function policy($) {
+  return read($).catch(unread)
+}
 
 async function read($) {
   const mode = await $.state.get({ plugin: 'engine', key: 'mode' })
@@ -49,4 +51,6 @@ async function originsOf($) {
 
 // What could not be read equals nothing, not even itself.
 const alike = (one, other) => one !== null && JSON.stringify(one) === JSON.stringify(other)
-export const same = (a, b) => PARTS.every(part => alike(a[part], b[part]))
+export function same(a, b) {
+  return PARTS.every(part => alike(a[part], b[part]))
+}
