@@ -5,20 +5,37 @@ export async function policy($) {
   const rules = await $.state.get({ plugin: 'engine', key: 'rules' })
   // The settings do not name the hooks a plugin brings: who is loaded is all that can be told of those.
   const plugins = await $.state.get({ plugin: 'engine', key: 'plugins' })
-  let sandbox = null, hooks = null
+  let sandbox = null, hooks = null, origins = null
   try {
     sandbox = JSON.stringify(await $.settings.read({ key: 'sandbox' }) ?? {})
     const all = await $.settings.read({ key: 'hooks' }) ?? {}
     hooks = JSON.stringify([all.PreToolUse ?? [], all.PermissionRequest ?? []])
+    origins = await originsOf($)
   } catch {}
   return {
     mode: mode.value ?? null,
     rules: rules.value?.rules?.map(r => `${r.behavior} ${r.source} ${r.rule}`).sort() ?? null,
     plugins: plugins.value?.filter(p => p.scope !== 'builtin').map(p => `${p.state} ${p.scope} ${p.name}`).sort() ?? null,
     sandbox, hooks,
+    folders: rules.value?.directories?.map(d => `${d.source} ${d.path}`).sort() ?? null,
+    origins,
   }
+}
+
+// The engine's list of plugins names no catalogue, and anybody's plugin may have the name of Birch's: only the settings say
+// which `birch-status` is on, and who else calls a catalogue `birch`. Names alone, never a value.
+async function originsOf($) {
+  const said = new Set()
+  for (const source of ['user', 'project', 'local', 'flag', 'policy']) {
+    const settings = await $.settings.read({ source }) ?? {}
+    for (const [name, on] of Object.entries(settings.enabledPlugins ?? {}))
+      if (name.split('@')[0] === 'birch-status') said.add(`${on === false ? 'disabled' : 'enabled'} ${source} ${name}`)
+    for (const catalogues of [settings.extraKnownMarketplaces, settings.additionalMarketplaces])
+      if (Object.hasOwn(catalogues ?? {}, 'birch')) said.add(`names ${source} birch`)
+  }
+  return [...said].sort()
 }
 
 // What could not be read equals nothing, not even itself.
 const alike = (one, other) => one !== null && JSON.stringify(one) === JSON.stringify(other)
-export const same = (a, b) => ['mode', 'rules', 'plugins', 'sandbox', 'hooks'].every(part => alike(a[part], b[part]))
+export const same = (a, b) => ['mode', 'rules', 'plugins', 'sandbox', 'hooks', 'folders', 'origins'].every(part => alike(a[part], b[part]))
