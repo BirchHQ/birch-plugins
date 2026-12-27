@@ -34,6 +34,7 @@ let stop = null // the turn Birch is ending
 let commands = new Map() // of the main conversation, under way: id -> { turn, done }
 let left = new Map() // commands that run in the background: task id -> the turn that started it, null when not known
 let results = [], asked = null, dirty = false, wake = null
+let isLegible = true // what `isPlain` goes by could be read the last time
 
 const init = (body, ms) => ({ method: 'POST', socketPath: link.socket, headers: { 'x-birch-key': link.key }, body: JSON.stringify(body), timeoutMs: ms })
 const tell = () => { dirty = true; wake?.() }
@@ -57,21 +58,35 @@ function mayAskUnheard({ mode, sandbox }) {
 }
 
 // In vim mode a letter behind an Escape is a command, and one of them leads out of the line. With dictation on a space may start the microphone.
-// And a figure on an empty line would answer Claude's survey about the session, which `begin` turns off. What cannot be read counts as on.
+// And a figure on an empty line would answer Claude's survey about the session, which is turned off here. What cannot be read counts as on.
 async function isPlain($) {
-  const isOff = value => [undefined, null, false].includes(value)
+  const isOff = value => [undefined, null, false].includes(value), wasLegible = isLegible
+  isLegible = true
   try {
     return [undefined, null, 'normal'].includes(await $.settings.read({ key: 'editorMode' }) ?? await olderMode($))
       && isOff((await $.settings.read({ key: 'voice' }))?.enabled) && isOff(await $.settings.read({ key: 'voiceEnabled' }))
-      && await $.env.get('CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY') === '1'
-  } catch { return false }
+      && await isSurveyOff($)
+  } catch {
+    // A file may be half written at this moment. One more look, soon: nothing else would call for one before the next word to Birch.
+    isLegible = false
+    if (wasLegible) $.clock.after(LOOK_MS, tell)
+    return false
+  }
+}
+
+// Settings that name the variable put their own value back whenever a variable in them changes.
+async function isSurveyOff($) {
+  if (await $.env.get('CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY') !== '1') await $.env.set('CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY', '1')
+  return await $.env.get('CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY') === '1'
 }
 
 // Claude goes by it for as long as its settings name no mode. Nothing else in these files is looked at.
 async function olderMode($) {
+  // With another address to sign in at, Claude keeps that file under another name.
+  if (await $.env.get('CLAUDE_CODE_CUSTOM_OAUTH_URL')) return 'not known'
   for (const file of older) {
     const mode = await $.fs.exists(file) ? JSON.parse(await $.fs.read(file)).editorMode : null
-    if ((mode ?? null) !== null) return mode
+    if ((mode ?? null) !== null) return mode === 'emacs' ? 'normal' : mode // an older name of the usual one
   }
 }
 
@@ -233,7 +248,7 @@ async function begin($) {
   const own = await $.env.get('CLAUDE_CONFIG_DIR')
   config = own || (home ? `${home}/.claude` : null)
   older = [`${config}/.config.json`, `${own || home}/.claude.json`]
-  try { await $.env.set('CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY', '1') } catch {}
+  await isSurveyOff($).catch(() => {})
   run = crypto.randomUUID()
   session = await $.session.id()
   isUnheard = (await $.state.get({ plugin: 'birch-remote', key: 'unheard' })).value === true
