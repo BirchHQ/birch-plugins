@@ -14,6 +14,7 @@ const LOOK_MS = 1000 // Claude itself takes about a second to see that its setti
 
 let tab = '', run = '', session = ''
 let config = null // the folder of Claude's configuration: Birch looks there for the keyboard shortcuts (keybindings.json)
+let older = [] // where Claude kept the way its line is edited before its settings did
 let position = 0 // grows with every turn, every dialog that opens or closes, every change of the mode, the rules or the plugins
 let movedAt = 0 // when it last grew: a question that came or came back did so then
 let turn = null // the turn of the main conversation that runs
@@ -55,9 +56,23 @@ function mayAskUnheard({ mode, sandbox }) {
   try { return mode === null || mode === 'auto' || ![undefined, false].includes(JSON.parse(sandbox).enabled) } catch { return true }
 }
 
-// In vim mode a letter behind an Escape is a command, and one of them leads out of the line. What cannot be read counts as on.
+// In vim mode a letter behind an Escape is a command, and one of them leads out of the line. With dictation on a space may start the microphone.
+// And a figure on an empty line would answer Claude's survey about the session, which `begin` turns off. What cannot be read counts as on.
 async function isPlain($) {
-  try { return [undefined, null, 'normal'].includes(await $.settings.read({ key: 'editorMode' })) } catch { return false }
+  const isOff = value => [undefined, null, false].includes(value)
+  try {
+    return [undefined, null, 'normal'].includes(await $.settings.read({ key: 'editorMode' }) ?? await olderMode($))
+      && isOff((await $.settings.read({ key: 'voice' }))?.enabled) && isOff(await $.settings.read({ key: 'voiceEnabled' }))
+      && await $.env.get('CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY') === '1'
+  } catch { return false }
+}
+
+// Claude goes by it for as long as its settings name no mode. Nothing else in these files is looked at.
+async function olderMode($) {
+  for (const file of older) {
+    const mode = await $.fs.exists(file) ? JSON.parse(await $.fs.read(file)).editorMode : null
+    if ((mode ?? null) !== null) return mode
+  }
 }
 
 // The two of them alone, and often: the sandbox may go on and off again between two words to Birch, and what a command left behind in that time
@@ -122,14 +137,14 @@ async function report($) {
     if (!dirty) await new Promise(resolve => { wake = resolve })
     dirty = false
     const sent = [...results], answers = asked // before anything is read: what is told answers this very question
-    const p = await policy($), behind = await background($), gate = await guarded($).catch(() => false)
+    const p = await policy($), behind = await background($), gate = await guarded($).catch(() => false), plain = await isPlain($)
     isUnheard ||= mayAskUnheard(p)
     // For the next load of this plugin, which begins with nothing.
     if (isUnheard) await $.state.set({ plugin: 'birch-remote', key: 'unheard' }, true).catch(() => {})
     await $.state.set({ plugin: 'birch-remote', key: 'asks' }, { sites: [...sites], isTold }).catch(() => {})
     const body = {
       tab, run, session, position, turn, waiting: waiting ?? (asksSite() ? 'sandbox request' : null), shut, ...p, background: behind, gate,
-      question: question && { id: question.id, input: question.input }, results: sent, asked: answers, heard: !isUnheard, config, plain: await isPlain($),
+      question: question && { id: question.id, input: question.input }, results: sent, asked: answers, heard: !isUnheard, config, plain,
       // While it is busy the engine does not tell of a dialog that a command opens (/permissions, /sandbox), and a subagent in the background
       // keeps it so past the turn. Only once it has said that it is idle would it tell.
       atRest: stands === 'idle' && turn === null,
@@ -215,7 +230,10 @@ async function begin($) {
   tab = await $.env.get('BIRCH_TAB_ID') ?? ''
   if (!tab) return
   const home = await $.env.get('HOME')
-  config = await $.env.get('CLAUDE_CONFIG_DIR') || (home ? `${home}/.claude` : null)
+  const own = await $.env.get('CLAUDE_CONFIG_DIR')
+  config = own || (home ? `${home}/.claude` : null)
+  older = [`${config}/.config.json`, `${own || home}/.claude.json`]
+  try { await $.env.set('CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY', '1') } catch {}
   run = crypto.randomUUID()
   session = await $.session.id()
   isUnheard = (await $.state.get({ plugin: 'birch-remote', key: 'unheard' })).value === true
